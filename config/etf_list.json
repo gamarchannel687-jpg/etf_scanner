@@ -1,0 +1,34 @@
+ 
+{
+  "nse_etfs": [
+    "NIFTYBEES",
+    "BANKBEES",
+    "GOLDBEES",
+    "MON100",
+    "LIQUIDBEES",
+    "JUNIORBEES",
+    "CONSUMBEES",
+    "PSUBANKBEES",
+    "CPSEETF",
+    "NETF",
+    "SETFNIF50",
+    "MOM100",
+    "QNIFTY",
+    "HDFCNIFETF"
+  ],
+  "bse_etfs": [
+    "NIFTYBEES",
+    "BANKBEES",
+    "GOLDBEES"
+  ],
+  "sector_etfs": [
+    "AUTOBEES",
+    "FMCGBEES",
+    "HEALTHBEES",
+    "INFOBEES",
+    "ITBEES",
+    "METALBEES",
+    "PHARMABEES",
+    "PSUBANKBEES"
+  ]
+}

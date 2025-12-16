@@ -1,0 +1,31 @@
+ 
+{
+  "intraday_strategies": {
+    "morning_buy_evening_sell": {
+      "timeframe": "15min",
+      "indicators": ["RSI", "VWAP", "EMA20"],
+      "entry_condition": "RSI < 40 AND price > VWAP",
+      "exit_condition": "Profit 1% OR Market Close"
+    },
+    "evening_buy_morning_sell": {
+      "timeframe": "1hour",
+      "indicators": ["MACD", "Volume"],
+      "entry_condition": "MACD crossover AND Volume > Avg",
+      "exit_condition": "Next Day Open + 0.8%"
+    }
+  },
+  "swing_strategies": {
+    "2_day_swing": {
+      "timeframe": "daily",
+      "indicators": ["EMA9", "EMA21", "RSI"],
+      "entry_condition": "EMA9 > EMA21 AND RSI < 70",
+      "exit_condition": "2 days OR 3% Profit"
+    },
+    "breakout_strategy": {
+      "timeframe": "1hour",
+      "indicators": ["BollingerBands", "Volume"],
+      "entry_condition": "Price > UpperBand AND Volume > 1.5xAvg",
+      "exit_condition": "Price < MiddleBand"
+    }
+  }
+}

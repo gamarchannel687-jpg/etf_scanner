@@ -1,0 +1,568 @@
+import pandas as pd
+import numpy as np
+import json
+import os
+from datetime import datetime, timedelta
+import warnings
+warnings.filterwarnings('ignore')
+import sys
+sys.path.append("C:/Users/pawan/etf_scanner/src")
+
+class ETFAutoScanner:
+    def __init__(self):
+        self.data_path = "C:/Users/pawan/etf_scanner/data"
+        self.results = []
+        self.scan_count = 0
+        
+    def load_historical_data(self, symbol, years=10):
+        """10 साल का historical data लोड करें"""
+        hist_file = f"{self.data_path}/historical/{symbol}_NSE_{years}y.csv"
+        
+        if os.path.exists(hist_file):
+            try:
+                df = pd.read_csv(hist_file, index_col=0, parse_dates=True)
+                print(f"✅ Loaded {symbol}: {len(df)} records ({df.index[0].date()} to {df.index[-1].date()})")
+                return df
+            except Exception as e:
+                print(f"❌ Error loading {symbol}: {e}")
+        else:
+            print(f"⚠️ Historical file not found for {symbol}")
+        
+        return None
+    
+    def load_intraday_data(self, symbol):
+        """Latest intraday data"""
+        latest_file = f"{self.data_path}/intraday/{symbol}_latest.csv"
+        
+        if os.path.exists(latest_file):
+            try:
+                df = pd.read_csv(latest_file, index_col=0, parse_dates=True)
+                # सिर्फ आज का डेटा
+                today = datetime.now().date()
+                df = df[df.index.date == today]
+                
+                if not df.empty:
+                    print(f"📊 {symbol}: {len(df)} intraday records")
+                    return df
+            except:
+                pass
+        
+        print(f"⚠️ No intraday data for {symbol}")
+        return None
+    
+    def calculate_technical_indicators(self, df):
+        """Technical indicators calculate करें (TA-LIB के बिना)"""
+        if df is None or len(df) < 50:
+            return None
+            
+        df = df.copy()
+        
+        # 1. MOVING AVERAGES
+        df['SMA_20'] = df['Close'].rolling(window=20).mean()
+        df['SMA_50'] = df['Close'].rolling(window=50).mean()
+        df['SMA_200'] = df['Close'].rolling(window=200).mean()
+        
+        df['EMA_12'] = df['Close'].ewm(span=12, adjust=False).mean()
+        df['EMA_26'] = df['Close'].ewm(span=26, adjust=False).mean()
+        
+        # 2. RSI (Relative Strength Index)
+        delta = df['Close'].diff()
+        gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+        rs = gain / loss
+        df['RSI'] = 100 - (100 / (1 + rs))
+        
+        # 3. MACD
+        df['MACD'] = df['EMA_12'] - df['EMA_26']
+        df['MACD_Signal'] = df['MACD'].ewm(span=9, adjust=False).mean()
+        df['MACD_Histogram'] = df['MACD'] - df['MACD_Signal']
+        
+        # 4. Bollinger Bands
+        df['BB_Middle'] = df['Close'].rolling(20).mean()
+        bb_std = df['Close'].rolling(20).std()
+        df['BB_Upper'] = df['BB_Middle'] + (bb_std * 2)
+        df['BB_Lower'] = df['BB_Middle'] - (bb_std * 2)
+        df['BB_Width'] = (df['BB_Upper'] - df['BB_Lower']) / df['BB_Middle']
+        
+        # 5. Volume Indicators
+        df['Volume_SMA'] = df['Volume'].rolling(20).mean()
+        df['Volume_Ratio'] = df['Volume'] / df['Volume_SMA']
+        
+        # 6. Price Action
+        df['High_20'] = df['High'].rolling(20).max()
+        df['Low_20'] = df['Low'].rolling(20).min()
+        df['Range'] = df['High'] - df['Low']
+        df['Avg_Range'] = df['Range'].rolling(20).mean()
+        
+        # 7. Support & Resistance
+        df['Support'] = df['Low'].rolling(20).min()
+        df['Resistance'] = df['High'].rolling(20).max()
+        
+        return df
+    
+    def detect_signals(self, df, symbol):
+        """Multiple signal strategies"""
+        if df is None or len(df) < 10:
+            return []
+            
+        latest = df.iloc[-1]
+        prev = df.iloc[-2] if len(df) > 1 else latest
+        
+        signals = []
+        
+        # STRATEGY 1: TREND FOLLOWING
+        trend_score = 0
+        trend_reasons = []
+        
+        if latest['Close'] > latest['SMA_20']:
+            trend_score += 20
+            trend_reasons.append("Above SMA 20")
+        
+        if latest['SMA_20'] > latest['SMA_50']:
+            trend_score += 25
+            trend_reasons.append("SMA 20 > SMA 50")
+        
+        if latest['SMA_50'] > latest['SMA_200']:
+            trend_score += 30
+            trend_reasons.append("SMA 50 > SMA 200 (Golden Cross)")
+        
+        if trend_score >= 50:
+            entry_price = latest['Close']
+            atr = df['Range'].iloc[-20:].mean() if len(df) >= 20 else entry_price * 0.02
+            
+            signals.append({
+                'strategy': 'TREND_FOLLOWING',
+                'action': 'BUY',
+                'entry_price': entry_price,
+                'stop_loss': entry_price - (atr * 1.5),
+                'target': entry_price + (atr * 3),
+                'confidence': min(trend_score, 95),
+                'reasons': trend_reasons,
+                'timeframe': 'SWING (3-10 days)'
+            })
+        
+        # STRATEGY 2: MOMENTUM (RSI based)
+        if latest['RSI'] < 35 and prev['RSI'] >= 35:
+            entry_price = latest['Close']
+            
+            signals.append({
+                'strategy': 'MOMENTUM_RSI',
+                'action': 'BUY',
+                'entry_price': entry_price,
+                'stop_loss': entry_price * 0.97,
+                'target': entry_price * 1.05,
+                'confidence': 70,
+                'reasons': [f"RSI oversold: {latest['RSI']:.1f}"],
+                'timeframe': 'SHORT (1-3 days)'
+            })
+        
+        elif latest['RSI'] > 65 and prev['RSI'] <= 65:
+            entry_price = latest['Close']
+            
+            signals.append({
+                'strategy': 'MOMENTUM_RSI',
+                'action': 'SELL',
+                'entry_price': entry_price,
+                'stop_loss': entry_price * 1.03,
+                'target': entry_price * 0.95,
+                'confidence': 65,
+                'reasons': [f"RSI overbought: {latest['RSI']:.1f}"],
+                'timeframe': 'SHORT (1-3 days)'
+            })
+        
+        # STRATEGY 3: BREAKOUT
+        if latest['Close'] > latest['Resistance'] and prev['Close'] <= prev['Resistance']:
+            entry_price = latest['Close']
+            
+            signals.append({
+                'strategy': 'BREAKOUT',
+                'action': 'BUY',
+                'entry_price': entry_price,
+                'stop_loss': latest['Resistance'] * 0.99,  # Just below resistance
+                'target': entry_price + (entry_price - latest['Support']) * 0.618,  # Fibonacci
+                'confidence': 75,
+                'reasons': [f"Breakout above resistance: Rs{latest['Resistance']:.2f}"],
+                'timeframe': 'SWING (2-5 days)'
+            })
+        
+        # STRATEGY 4: SUPPORT BOUNCE
+        if latest['Close'] > latest['Support'] and abs(latest['Close'] - latest['Support']) / latest['Support'] < 0.02:
+            entry_price = latest['Close']
+            
+            signals.append({
+                'strategy': 'SUPPORT_BOUNCE',
+                'action': 'BUY',
+                'entry_price': entry_price,
+                'stop_loss': latest['Support'] * 0.98,
+                'target': latest['Resistance'],
+                'confidence': 60,
+                'reasons': [f"Bouncing from support: Rs{latest['Support']:.2f}"],
+                'timeframe': 'SWING (3-7 days)'
+            })
+        
+        # STRATEGY 5: VOLUME SPIKE
+        if latest['Volume_Ratio'] > 2.0 and latest['Close'] > latest['Open']:
+            entry_price = latest['Close']
+            
+            signals.append({
+                'strategy': 'VOLUME_SPIKE',
+                'action': 'BUY',
+                'entry_price': entry_price,
+                'stop_loss': entry_price * 0.985,
+                'target': entry_price * 1.02,
+                'confidence': 70,
+                'reasons': [f"Volume spike: {latest['Volume_Ratio']:.1f}x average"],
+                'timeframe': 'INTRADAY/OVERNIGHT'
+            })
+        
+        # STRATEGY 6: GOLDEN CROSS (लंबी अवधि)
+        if latest['SMA_50'] > latest['SMA_200'] and prev['SMA_50'] <= prev['SMA_200']:
+            entry_price = latest['Close']
+            
+            signals.append({
+                'strategy': 'GOLDEN_CROSS',
+                'action': 'BUY',
+                'entry_price': entry_price,
+                'stop_loss': entry_price * 0.93,
+                'target': entry_price * 1.15,
+                'confidence': 80,
+                'reasons': ["Golden Cross: SMA 50 crossed above SMA 200"],
+                'timeframe': 'LONG TERM (1-3 months)'
+            })
+        
+        return signals
+    
+    def run_backtest(self, symbol, strategy, historical_df, test_years=2):
+        """Historical backtesting"""
+        if historical_df is None or len(historical_df) < 100:
+            return None
+            
+        print(f"  🔍 Backtesting {strategy} for {symbol}...")
+        
+        # Test period (last N years)
+        end_date = historical_df.index[-1]
+        start_date = end_date - timedelta(days=test_years*365)
+        test_df = historical_df[historical_df.index >= start_date].copy()
+        
+        if len(test_df) < 50:
+            return None
+        
+        # Calculate indicators for test period
+        test_df = self.calculate_technical_indicators(test_df)
+        if test_df is None:
+            return None
+        
+        # Simulate trades based on strategy
+        trades = []
+        position = None
+        entry_price = 0
+        entry_date = None
+        
+        for i in range(1, len(test_df)):
+            current = test_df.iloc[i]
+            previous = test_df.iloc[i-1]
+            
+            # BUY signals based on strategy
+            buy_signal = False
+            
+            if strategy == 'TREND_FOLLOWING':
+                buy_signal = (current['Close'] > current['SMA_20'] and 
+                            current['SMA_20'] > current['SMA_50'])
+            
+            elif strategy == 'MOMENTUM_RSI':
+                buy_signal = (current['RSI'] < 35 and previous['RSI'] >= 35)
+            
+            elif strategy == 'BREAKOUT':
+                buy_signal = (current['Close'] > current['Resistance'] and 
+                            previous['Close'] <= previous['Resistance'])
+            
+            # Trade execution logic
+            if position is None and buy_signal:
+                position = 'LONG'
+                entry_price = current['Close']
+                entry_date = test_df.index[i]
+            
+            elif position == 'LONG':
+                # Simple exit: 5% profit or 2% loss
+                current_return = (current['Close'] - entry_price) / entry_price * 100
+                
+                if current_return >= 5 or current_return <= -2:
+                    trades.append({
+                        'entry_date': entry_date,
+                        'exit_date': test_df.index[i],
+                        'entry_price': entry_price,
+                        'exit_price': current['Close'],
+                        'return_%': current_return,
+                        'holding_days': (test_df.index[i] - entry_date).days
+                    })
+                    position = None
+        
+        # Calculate metrics
+        if trades:
+            trades_df = pd.DataFrame(trades)
+            
+            metrics = {
+                'total_trades': len(trades_df),
+                'winning_trades': len(trades_df[trades_df['return_%'] > 0]),
+                'losing_trades': len(trades_df[trades_df['return_%'] <= 0]),
+                'win_rate': len(trades_df[trades_df['return_%'] > 0]) / len(trades_df) * 100,
+                'avg_return': trades_df['return_%'].mean(),
+                'total_return': trades_df['return_%'].sum(),
+                'max_profit': trades_df['return_%'].max(),
+                'max_loss': trades_df['return_%'].min(),
+                'avg_holding_days': trades_df['holding_days'].mean(),
+                'sharpe_ratio': trades_df['return_%'].mean() / trades_df['return_%'].std() * np.sqrt(252) if len(trades_df) > 1 else 0
+            }
+            
+            return metrics
+        
+        return None
+    
+    def scan_etf(self, symbol):
+        """एक ETF की complete scan"""
+        print(f"\n🔎 Scanning {symbol}...")
+        
+        # Historical data लोड (10 years)
+        hist_data = self.load_historical_data(symbol, years=10)
+        if hist_data is None:
+            print(f"  ⚠️ No historical data for {symbol}")
+            return []
+        
+        # Latest data (आज का)
+        latest_data = self.load_intraday_data(symbol)
+        
+        # Indicators calculate
+        df_analyze = latest_data if latest_data is not None else hist_data.iloc[-100:]  # Last 100 days
+        
+        df_with_indicators = self.calculate_technical_indicators(df_analyze)
+        if df_with_indicators is None:
+            print(f"  ⚠️ Cannot calculate indicators for {symbol}")
+            return []
+        
+        # Signals detect
+        signals = self.detect_signals(df_with_indicators, symbol)
+        
+        # Backtest each signal
+        final_signals = []
+        for signal in signals:
+            # Backtest run
+            backtest = self.run_backtest(
+                symbol, 
+                signal['strategy'], 
+                hist_data,
+                test_years=2
+            )
+            
+            if backtest:
+                signal['backtest'] = backtest
+                # Adjust confidence based on backtest
+                if backtest['win_rate'] > 60:
+                    signal['confidence'] = min(95, signal['confidence'] + 10)
+                elif backtest['win_rate'] < 40:
+                    signal['confidence'] = max(30, signal['confidence'] - 15)
+            
+            final_signals.append(signal)
+        
+        return final_signals
+    
+    def run_complete_scan(self):
+        """Complete scan सभी ETFs की"""
+        print("\n" + "="*70)
+        print("ETF SCANNER - COMPLETE ANALYSIS")
+        print("="*70)
+        print(f"Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        
+        from data_fetcher import AutoDataFetcher
+        fetcher = AutoDataFetcher()
+        etfs = fetcher.get_active_etf_symbols()
+        
+        all_results = []
+        
+        for symbol in etfs.keys():
+            signals = self.scan_etf(symbol)
+            
+            for signal in signals:
+                result = {
+                    'scan_time': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    'symbol': symbol,
+                    'action': signal['action'],
+                    'strategy': signal['strategy'],
+                    'entry_price': signal['entry_price'],
+                    symbol = row['symbol']
+action = row['action']
+entry = row['entry_price']
+target = row['target_price']
+stop_loss = row['stop_loss']
+confidence = row['confidence']
+percent_gain = ((target/entry)-1)*100 if entry > 0 else 0
+
+print(f"{symbol:15} | {action:4} | Entry: Rs{entry:7.2f} | "
+      f"Target: Rs{target:7.2f} (+{percent_gain:.1f}%) | "
+      f"SL: Rs{stop_loss:7.2f} | Conf: {confidence:.0f}%")
+                    'reasons': ' | '.join(signal['reasons']),
+                    'risk_reward': (signal['target'] - signal['entry_price']) / (signal['entry_price'] - signal['stop_loss']) if signal['entry_price'] > signal['stop_loss'] else 0
+                }
+                
+                # Add backtest metrics if available
+                if 'backtest' in signal:
+                    bt = signal['backtest']
+                    result.update({
+                        'backtest_win_rate': bt.get('win_rate', 0),
+                        'backtest_avg_return': bt.get('avg_return', 0),
+                        'backtest_trades': bt.get('total_trades', 0),
+                        'backtest_sharpe': bt.get('sharpe_ratio', 0)
+                    })
+                
+                all_results.append(result)
+                print(f"  ✅ {symbol}: {signal['action']} via {signal['strategy']} "
+                      f"(Conf: {signal['confidence']:.0f}%, "
+                      f"Entry: Rs{signal['entry_price']:.2f}, "
+                      f"Target: Rs{signal['target']:.2f})")
+        
+        # Save results
+        if all_results:
+            df_results = pd.DataFrame(all_results)
+            
+            # Sort by confidence
+            df_results = df_results.sort_values(['confidence', 'risk_reward'], ascending=[False, False])
+            
+            # Save files
+            today_str = datetime.now().strftime("%Y%m%d_%H%M")
+            result_file = f"{self.data_path}/today/scan_results_{today_str}.csv"
+            df_results.to_csv(result_file, index=False)
+            
+            # Latest file
+            latest_file = f"{self.data_path}/today/latest_scan.csv"
+            df_results.to_csv(latest_file, index=False)
+            
+            # Summary file
+            summary_file = f"{self.data_path}/today/scan_summary_{today_str}.txt"
+            with open(summary_file, 'w') as f:
+                f.write("="*70 + "\n")
+                f.write("ETF SCAN SUMMARY\n")
+                f.write("="*70 + "\n")
+                f.write(f"Scan Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+                f.write(f"Total Signals: {len(df_results)}\n")
+                f.write(f"Buy Signals: {len(df_results[df_results['action'] == 'BUY'])}\n")
+                f.write(f"Sell Signals: {len(df_results[df_results['action'] == 'SELL'])}\n")
+                f.write(f"Avg Confidence: {df_results['confidence'].mean():.1f}%\n")
+                f.write("\n" + "="*70 + "\n")
+                f.write("TOP SIGNALS:\n")
+                f.write("="*70 + "\n")
+                
+                for _, row in df_results.head(10).iterrows():
+                    symbol = row['symbol']
+action = row['action']
+entry = row['entry_price']
+target = row['target_price']
+stop_loss = row['stop_loss']
+confidence = row['confidence']
+strategy = row['strategy']
+
+f.write(f"{symbol:15} | {action:4} | "
+       f"Entry: Rs{entry:7.2f} | "
+       f"Target: Rs{target:7.2f} | "
+       f"SL: Rs{stop_loss:7.2f} | "
+       f"Conf: {confidence:5.0f}% | "
+       f"Strategy: {strategy}\n")
+            
+            print("\n" + "="*70)
+            print("SCAN COMPLETE - SUMMARY")
+            print("="*70)
+            print(f"📊 Total signals found: {len(df_results)}")
+            print(f"🔼 Buy signals: {len(df_results[df_results['action'] == 'BUY'])}")
+            print(f"🔽 Sell signals: {len(df_results[df_results['action'] == 'SELL'])}")
+            print(f"🎯 Average confidence: {df_results['confidence'].mean():.1f}%")
+            print(f"💾 Results saved to: {result_file}")
+            print(f"📝 Summary saved to: {summary_file}")
+            
+            # Print top 5 signals
+            print("\n🏆 TOP 5 SIGNALS:")
+            print("-"*70)
+            for _, row in df_results.head(5).iterrows():
+                print(f"{row['symbol']:15} | {row['action']:4} | Entry: Rs{row['entry_price']:7.2f} | "
+                      f"Target: Rs{row['target_price']:7.2f} (+{((row['target_price']/row['entry_price'])-1)*100:.1f}%) | "
+                      f"SL: Rs{row['stop_loss']:7.2f} | Conf: {row['confidence']:.0f}%")
+            
+            return df_results
+        else:
+            print("\n⚠️ No signals found in this scan.")
+            return pd.DataFrame()
+
+def main():
+    """Main function"""
+    scanner = ETFAutoScanner()
+    
+    print("\n🎯 ETF AUTO-SCANNER WITH BACKTESTING")
+    print("="*70)
+    
+    while True:
+        print("\n📋 OPTIONS:")
+        print("1. Run complete scan (All ETFs, 10-year backtest)")
+        print("2. Run quick scan (Current signals only)")
+        print("3. View latest results")
+        print("4. Check data availability")
+        print("5. Exit")
+        
+        choice = input("\nEnter choice (1-5): ").strip()
+        
+        if choice == "1":
+            print("\n🔄 Running complete analysis...")
+            print("This includes 10-year historical data and 2-year backtesting")
+            print("May take 2-3 minutes...")
+            scanner.run_complete_scan()
+            
+        elif choice == "2":
+            print("\n⚡ Running quick scan...")
+            # Quick scan implementation (simplified version)
+            scanner.run_complete_scan()  # For now, same as complete
+            
+        elif choice == "3":
+            latest_file = "C:/Users/pawan/etf_scanner/data/today/latest_scan.csv"
+            if os.path.exists(latest_file):
+                df = pd.read_csv(latest_file)
+                if not df.empty:
+                    print(f"\n📋 LATEST RESULTS ({len(df)} signals)")
+                    print("="*70)
+                    print(df.to_string(index=False))
+                else:
+                    print("\nNo results found.")
+            else:
+                print("\nNo scan results yet. Run a scan first.")
+                
+        elif choice == "4":
+            print("\n📊 DATA AVAILABILITY CHECK")
+            print("="*70)
+            
+            from data_fetcher import AutoDataFetcher
+            fetcher = AutoDataFetcher()
+            etfs = fetcher.get_active_etf_symbols()
+            
+            print(f"Total ETFs in list: {len(etfs)}")
+            print("\nChecking historical data...")
+            
+            available = 0
+            for symbol in etfs.keys():
+                hist_file = f"C:/Users/pawan/etf_scanner/data/historical/{symbol}_NSE_10y.csv"
+                if os.path.exists(hist_file):
+                    try:
+                        df = pd.read_csv(hist_file, nrows=1)
+                        records = sum(1 for line in open(hist_file)) - 1
+                        print(f"  ✅ {symbol}: {records:,} records")
+                        available += 1
+                    except:
+                        print(f"  ❌ {symbol}: File error")
+                else:
+                    print(f"  ❌ {symbol}: No data file")
+            
+            print(f"\n📊 Summary: {available}/{len(etfs)} ETFs have historical data")
+            
+        elif choice == "5":
+            print("\n👋 Exiting...")
+            break
+            
+        else:
+            print("\n❌ Invalid choice!")
+
+if __name__ == "__main__":
+    main()

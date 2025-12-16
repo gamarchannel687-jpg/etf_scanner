@@ -1,0 +1,8 @@
+
+scanner:
+  update_interval: 300
+  max_etfs: 50
+  
+trading:
+  stop_loss: 0.5
+  target: 1.0
